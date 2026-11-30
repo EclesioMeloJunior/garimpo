@@ -56,8 +56,9 @@ async function baixar(id: string) {
     if (!r.ok || !r.body) throw new Error(`não deu para baixar a voz (${r.status})`);
     await pipeline(Readable.fromWeb(r.body as never), createWriteStream(arq));
     // tar existe no Mac, no Linux e no Windows 10+.
+    // Roda dentro da pasta, com nome relativo: o tar do Git no Windows lê "D:\..." como host remoto.
     await new Promise<void>((ok, erro) => {
-      const t = spawn("tar", ["-xjf", arq, "-C", PASTA], { stdio: "inherit" });
+      const t = spawn("tar", ["-xjf", path.basename(arq)], { cwd: PASTA, stdio: "inherit" });
       t.on("exit", (c) => (c === 0 ? ok() : erro(new Error(`tar saiu com ${c}`))));
       t.on("error", erro);
     });
