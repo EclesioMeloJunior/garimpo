@@ -16,7 +16,8 @@ const HOST = process.env.RASTRO_HOST || "127.0.0.1";
 const PORT = Number(process.env.RASTRO_PORT) || 4310;
 const TOKEN = process.env.RASTRO_TOKEN || "";
 const SESSION_ID = "rastro";
-const SEARCH_TIMEOUT_MS = 90_000;
+/** Cada lugar leva de 7 a 11 s (abre a página, pausas de gente): o tempo cresce com quantos a busca pede. */
+const searchTimeoutMs = (target: number) => 30_000 + 12_000 * Math.max(1, target);
 const MAX_PER_HOUR = Number(process.env.RASTRO_LIMITE_HORA) || 20;
 const MAX_RESULTS = Math.min(20, Number(process.env.RASTRO_MAX_RESULTADOS) || 20);
 const MAX_BODY_BYTES = 10_000;
@@ -54,14 +55,14 @@ let lastFinishedAt = 0;
 let pauseMs = 0;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-function enqueue<T>(job: (isCancelled: () => boolean) => Promise<T>): Promise<T> {
+function enqueue<T>(timeoutMs: number, job: (isCancelled: () => boolean) => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const run = async () => {
       const wait = lastFinishedAt + pauseMs - Date.now();
       if (wait > 0) await sleep(wait);
       let cancelled = false;
       // O 504 sai na hora; a busca recebe o cancelamento e a fila continua presa até ela terminar de fato.
-      const timer = setTimeout(() => { cancelled = true; reject(new HttpError(504, { motivo: "timeout" })); }, SEARCH_TIMEOUT_MS);
+      const timer = setTimeout(() => { cancelled = true; reject(new HttpError(504, { motivo: "timeout" })); }, timeoutMs);
       try { resolve(await job(() => cancelled)); }
       catch (error) { reject(error); }
       finally {
@@ -121,7 +122,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
   if (req.method === "POST" && url.pathname === "/buscar") {
     const { nome, cidade } = parse(buscarSchema, await readJson(req));
     takeRateSlot();
-    const leads = await enqueue(isCancelled => runSearch(nome, cidade, Math.min(5, MAX_RESULTS), isCancelled));
+    const target = Math.min(5, MAX_RESULTS);
+    const leads = await enqueue(searchTimeoutMs(target), isCancelled => runSearch(nome, cidade, target, isCancelled));
     return send(res, 200, { lugares: leads.slice(0, 5).map(toLugar) });
   }
 
@@ -130,7 +132,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     const excluded = new Set((Array.isArray(excluir) ? excluir : excluir ? [excluir] : []).filter(Boolean));
     takeRateSlot();
     // Busca alguns a mais para compensar os excluídos (por placeId ou link do Maps).
-    const leads = await enqueue(isCancelled => runSearch(tipo, cidade, limite + excluded.size, isCancelled));
+    const target = limite + excluded.size;
+    const leads = await enqueue(searchTimeoutMs(target), isCancelled => runSearch(tipo, cidade, target, isCancelled));
     const lugares = leads.map(toLugar).filter(l => !(l.placeId && excluded.has(l.placeId)) && !(l.linkMaps && excluded.has(l.linkMaps))).slice(0, limite);
     return send(res, 200, { lugares });
   }

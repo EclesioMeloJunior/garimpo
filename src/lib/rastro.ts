@@ -33,7 +33,13 @@ const EXPLICA: Record<string, string> = {
   nao_autorizado: "Token do Rastro errado. Confira em Conexões → Rastro.",
 };
 
-async function chamar(caminho: string, corpo: unknown): Promise<Lugar[]> {
+/**
+ * Quanto esperar pelo Rastro: o limite dele para `lugares` (30 s + 12 s por lugar, como em servicos/rastro) e mais
+ * 2 minutos para uma busca que já esteja na fila na frente desta.
+ */
+const esperaMs = (lugares: number) => 30_000 + 12_000 * Math.max(1, lugares) + 120_000;
+
+async function chamar(caminho: string, corpo: unknown, lugares: number): Promise<Lugar[]> {
   const cfg = await ativo("rastro");
   const base = String(cfg?.valores.url || process.env.RASTRO_URL || "").replace(/\/+$/, "");
   const token = String(cfg?.valores.token || process.env.RASTRO_TOKEN || "");
@@ -44,7 +50,7 @@ async function chamar(caminho: string, corpo: unknown): Promise<Lugar[]> {
       method: "POST",
       headers: { "content-type": "application/json", "x-rastro-token": token },
       body: JSON.stringify(corpo),
-      signal: AbortSignal.timeout(150_000),
+      signal: AbortSignal.timeout(esperaMs(lugares)),
       cache: "no-store",
     });
   } catch {
@@ -59,11 +65,13 @@ async function chamar(caminho: string, corpo: unknown): Promise<Lugar[]> {
 }
 
 /** Um negócio pelo nome (ex.: "Marcenaria Tavares", "Campinas"). */
-export const buscarPorNome = (nome: string, cidade: string) => chamar("/buscar", { nome, cidade });
+export const buscarPorNome = (nome: string, cidade: string) => chamar("/buscar", { nome, cidade }, 5);
 
 /** Vários negócios de um tipo numa cidade, pulando os que já estão na esteira. */
-export const buscarPorTipo = (tipo: string, cidade: string, limite: number, excluir: string[] = []) =>
-  chamar("/vizinhos", { tipo, cidade, limite, excluir: excluir.slice(0, 20) });
+export function buscarPorTipo(tipo: string, cidade: string, limite: number, excluir: string[] = []) {
+  const fora = excluir.slice(0, 20);
+  return chamar("/vizinhos", { tipo, cidade, limite, excluir: fora }, limite + fora.length);
+}
 
 export async function testarRastro(url: string, token: string) {
   try {
